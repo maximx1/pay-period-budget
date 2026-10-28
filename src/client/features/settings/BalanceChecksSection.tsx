@@ -13,7 +13,7 @@ const perDayOptions = Array.from({ length: MAX_CHECKS_PER_DAY }, (_, index) => (
   label: index === 0 ? "1 a day" : `${index + 1} a day`,
 }));
 
-/** How often tracked balances are asked about, and how many on one day. */
+/** How often tracked balances are asked about, how many on one day, and whether they gather interest. */
 export function BalanceChecksSection() {
   const saved = useBalances().data?.settings;
   const save = useSetBalanceSettings();
@@ -23,12 +23,18 @@ export function BalanceChecksSection() {
   // Keyed on the values, so a refetch with the same settings doesn't undo a choice not yet saved.
   const savedEvery = saved?.checkEveryDays;
   const savedPerDay = saved?.checksPerDay;
+  const savedInterest = saved?.estimateInterest;
   useEffect(() => {
-    if (savedEvery !== undefined && savedPerDay !== undefined) setDraft({ checkEveryDays: savedEvery, checksPerDay: savedPerDay });
-  }, [savedEvery, savedPerDay]);
+    if (savedEvery !== undefined && savedPerDay !== undefined && savedInterest !== undefined) {
+      setDraft({ checkEveryDays: savedEvery, checksPerDay: savedPerDay, estimateInterest: savedInterest });
+    }
+  }, [savedEvery, savedPerDay, savedInterest]);
 
   if (!saved || !draft) return null;
-  const changed = draft.checkEveryDays !== saved.checkEveryDays || draft.checksPerDay !== saved.checksPerDay;
+  const changed =
+    draft.checkEveryDays !== saved.checkEveryDays ||
+    draft.checksPerDay !== saved.checksPerDay ||
+    draft.estimateInterest !== saved.estimateInterest;
 
   return (
     <SettingsSection
@@ -58,6 +64,20 @@ export function BalanceChecksSection() {
           value={String(draft.checksPerDay)}
           onChange={(event) => setDraft({ ...draft, checksPerDay: Number(event.target.value) })}
         />
+        <div>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-fg">
+            <input
+              type="checkbox"
+              className="size-5 accent-primary"
+              checked={draft.estimateInterest}
+              onChange={(event) => setDraft({ ...draft, estimateInterest: event.target.checked })}
+            />
+            Add interest between checks
+          </label>
+          <p className="mt-1 text-sm text-muted">
+            Grows each estimate by its APR, day by day, until you check it again. Rough: the account's own figure is still the one to trust.
+          </p>
+        </div>
         <Button type="submit" className="self-start" disabled={!changed} loading={save.isPending}>
           Save
         </Button>

@@ -10,6 +10,7 @@ import {
   type BalanceHistoryResponse,
   type BalancesResponse,
   formatApr,
+  isEstimate,
   type TrackedBalance,
   type TrackedBalanceResponse,
 } from "../src/shared/balances.ts";
@@ -1187,8 +1188,10 @@ function balanceLine(balance: TrackedBalance): string {
   const check = balance.lastCheck;
   return [
     `${balance.name}: ${balance.estimateCents < 0 ? "owes" : "holds"} ${money(balance.estimateCents)}`,
-    balance.sinceCount > 0
-      ? `estimated: checked at ${money(check.balanceCents)} on ${check.asOf}, then ${plural(balance.sinceCount, "paid transaction")}`
+    isEstimate(balance)
+      ? `estimated: checked at ${money(check.balanceCents)} on ${check.asOf}` +
+        (balance.sinceCount > 0 ? `, then ${plural(balance.sinceCount, "paid transaction")}` : "") +
+        (balance.interestCents !== 0 ? `, with about ${money(balance.interestCents)} interest` : "")
       : `checked on ${check.asOf}`,
     check.aprBps === null ? "no APR given" : `APR ${formatApr(check.aprBps)}${balance.parts.length > 0 ? " (blended)" : ""}`,
     balance.due ? "DUE for a check" : `next check around ${balance.nextCheckOn}`,

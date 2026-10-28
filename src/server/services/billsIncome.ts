@@ -214,7 +214,8 @@ export function createBillsIncomeService(deps: { store: DataStore; periods: Peri
       const last = page.at(-1);
       const sums = await store.transactions.sumForBillOrIncome(userId, id);
       // A tracked balance is worked out from its checks; otherwise a transfer's from its start.
-      const tracked = (await store.balances.findTracked(userId, id)) && (await estimateFor(store, userId, id));
+      const tracked =
+        (await store.balances.findTracked(userId, id)) && (await estimateFor(store, userId, id, await periods.today(store, userId)));
       return {
         transactions: page.map(toTransaction),
         nextCursor: records.length > limit && last ? `${last.occursAt}_${last.id}` : null,

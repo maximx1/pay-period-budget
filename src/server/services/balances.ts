@@ -12,6 +12,7 @@ import {
   type BalanceSettings,
   type BalancesResponse,
   type CheckEveryDays,
+  estimateBalance,
   monthlyInterestCents,
   nextCheckOn,
   partsInterestCents,
@@ -45,31 +46,35 @@ const invalid = (fields: Record<string, string>) => new AppError(400, "validatio
 
 /**
  * What an item's account holds as far as the budget can tell: the last check, plus every
- * paid transaction tied to the item dated after it. Money sent to it (an expense, negative)
- * raises it; money taken from it lowers it. Null when it has never been checked.
+ * paid transaction tied to the item dated after it, plus rough interest up to `today` when
+ * the user has that on. Money sent to it (an expense, negative) raises it; money taken from
+ * it lowers it. Null when it has never been checked.
  */
-export async function estimateFor(repos: Repos, userId: string, billIncomeId: string): Promise<Estimate | null> {
+export async function estimateFor(repos: Repos, userId: string, billIncomeId: string, today: LocalDate): Promise<Estimate | null> {
   const checks = await repos.balances.listChecks(userId, billIncomeId);
   const last = checks[0];
   if (!last) return null;
   const since = await repos.transactions.listPaidForBillOrIncomeAfter(userId, billIncomeId, last.asOf);
-  const estimateCents = since.reduce((sum, transaction) => sum - transaction.amountCents, last.balanceCents);
+  const withInterest = (await repos.settings.get(userId))?.balanceEstimateInterest ?? false;
+  const { estimateCents, interestCents } = estimateBalance(last, since, withInterest ? today : null);
   const partsByCheck = new Map<string, BalanceCheckPartRecord[]>();
   for (const part of await repos.balances.listCheckParts(userId, billIncomeId)) {
     partsByCheck.set(part.checkId, [...(partsByCheck.get(part.checkId) ?? []), part]);
   }
-  // Phase 32: what has moved the whole is shared over its parts by their balances at the check.
+  // Phase 32: what has moved the whole, interest included, is shared over its parts by their balances at the check.
   const lastParts = partsByCheck.get(last.id) ?? [];
   const shares = shareOverParts(
     lastParts.map((part) => part.balanceCents),
     estimateCents - last.balanceCents,
   );
   const parts = lastParts.map((part, index) => ({ part, estimateCents: part.balanceCents + shares[index]! }));
-  return { estimateCents, last, since, checks, partsByCheck, parts };
+  return { estimateCents, interestCents, last, since, checks, partsByCheck, parts };
 }
 
 type Estimate = {
   estimateCents: number;
+  /** The rough interest in it; 0 with the setting off. */
+  interestCents: number;
   last: BalanceCheckRecord;
   since: TransactionRecord[];
   /** Newest first. */
@@ -105,6 +110,7 @@ export function createBalanceService(deps: {
     return {
       checkEveryDays: stored.balanceCheckDays as CheckEveryDays,
       checksPerDay: stored.balanceChecksPerDay,
+      estimateInterest: stored.balanceEstimateInterest,
       timezone: stored.timezone,
     };
   }
@@ -115,7 +121,7 @@ export function createBalanceService(deps: {
     item: BillOrIncomeRecord,
     today: LocalDate,
   ): Promise<{ balance: TrackedBalance; estimate: Estimate }> {
-    const estimate = await estimateFor(repos, record.userId, record.billIncomeId);
+    const estimate = await estimateFor(repos, record.userId, record.billIncomeId, today);
     // Tracking always starts with a check, and the last one can't be deleted while tracked.
     if (!estimate) throw new Error(`Tracked balance ${record.billIncomeId} has no check`);
     const parts = estimate.parts.map(({ part, estimateCents }) => ({
@@ -132,6 +138,7 @@ export function createBalanceService(deps: {
         name: item.name,
         kind: item.kind,
         estimateCents: estimate.estimateCents,
+        interestCents: estimate.interestCents,
         lastCheck: toCheck(estimate.last, estimate.partsByCheck.get(estimate.last.id)),
         sinceCount: estimate.since.length,
         monthlyInterestCents:
@@ -369,7 +376,9 @@ export function createBalanceService(deps: {
       return store.transaction(async (repos) => {
         const { tracked } = await loadTracked(repos, userId, billIncomeId);
         const settings = await settingsOf(repos, userId);
-        const estimate = (await estimateFor(repos, userId, billIncomeId))!;
+        const today = await periods.today(repos, userId);
+        // Interest and all, when the setting has it on.
+        const estimate = (await estimateFor(repos, userId, billIncomeId, today))!;
         const parts = estimate.parts.map(({ part, estimateCents }) => ({
           partId: part.partId,
           name: part.name,
@@ -382,7 +391,7 @@ export function createBalanceService(deps: {
           asOf: nowIn(settings.timezone, now()),
           parts: parts.length > 0 ? parts : null,
         };
-        await record(repos, userId, tracked, check, settings.checkEveryDays, await periods.today(repos, userId));
+        await record(repos, userId, tracked, check, settings.checkEveryDays, today);
         return one(repos, userId, billIncomeId);
       });
     },
@@ -484,7 +493,11 @@ export function createBalanceService(deps: {
     async setSettings(userId: string, settings: BalanceSettings): Promise<BalanceSettings> {
       const saved = await store.settings.setBalanceChecks(
         userId,
-        { balanceCheckDays: settings.checkEveryDays, balanceChecksPerDay: settings.checksPerDay },
+        {
+          balanceCheckDays: settings.checkEveryDays,
+          balanceChecksPerDay: settings.checksPerDay,
+          balanceEstimateInterest: settings.estimateInterest,
+        },
         now(),
       );
       if (!saved) throw noBudget();

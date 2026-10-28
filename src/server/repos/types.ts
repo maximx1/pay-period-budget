@@ -91,6 +91,7 @@ export type SettingsRecord = {
   lowBalancePeriods: number;
   balanceCheckDays: number;
   balanceChecksPerDay: number;
+  balanceEstimateInterest: boolean;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -102,8 +103,12 @@ export interface SettingsRepo {
   setAdvicePersona(userId: string, persona: { persona: string; custom: string | null }, now: Date): Promise<boolean>;
   /** Changes when coming periods are warned about. Returns false when the user has no settings yet. */
   setLowBalance(userId: string, values: { lowBalanceCents: number; lowBalancePeriods: number }, now: Date): Promise<boolean>;
-  /** Changes how often tracked balances are asked about. Returns false when the user has no settings yet. */
-  setBalanceChecks(userId: string, values: { balanceCheckDays: number; balanceChecksPerDay: number }, now: Date): Promise<boolean>;
+  /** Changes how often tracked balances are asked about, and whether they gather interest. Returns false when the user has no settings yet. */
+  setBalanceChecks(
+    userId: string,
+    values: { balanceCheckDays: number; balanceChecksPerDay: number; balanceEstimateInterest: boolean },
+    now: Date,
+  ): Promise<boolean>;
 }
 
 export type ScheduleRecord = {

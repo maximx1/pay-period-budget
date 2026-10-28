@@ -527,9 +527,15 @@ On screen the page is "Balances"; never "accounts" (decision 11).
   by when it was entered), less the signed amount of every **paid** transaction tied to the
   item dated strictly after `asOf`. Money sent to it (an expense) raises it, money taken
   back lowers it, as a transfer's balance always has. A payment dated on or before the
-  check is taken to be in the bank's figure already. Charges and interest on the account's
-  own side are not seen until the next check. The interest shown is about a month's at the
-  last APR on the estimate (`monthlyInterestCents`); it is not added in.
+  check is taken to be in the bank's figure already. Charges on the account's own side are
+  not seen until the next check. The interest shown is about a month's at the last APR on
+  the estimate (`monthlyInterestCents`).
+- **Interest in the estimate** is a setting, off by default (`balance_estimate_interest`,
+  "Add interest between checks"). On, `estimateBalance` adds simple daily interest at the
+  last check's APR / 365 from the check's date to today, on the balance as it stood, added
+  in at each payment's date; it grows what is owed and what is held alike, and none accrues
+  past today. It is rough on purpose: the next check corrects it. `interestCents` says how
+  much of the estimate it is. "Looks right" records the estimate with its interest.
 - A tracked item's `totals.balanceCents` (its transactions endpoint) is this estimate. An
   untracked transfer's is worked out from its starting balance as before.
 - **When to ask.** Each tracked item has `next_check_on`. After every check it is set to
@@ -655,7 +661,8 @@ Phases add these with migrations; column names follow the existing snake_case st
 ```
 user_settings      user_id PK → users, timezone, advice_persona, advice_persona_custom,
                    low_balance_cents (20000), low_balance_periods (5),
-                   balance_check_days (30), balance_checks_per_day (3), created_at, updated_at
+                   balance_check_days (30), balance_checks_per_day (3), balance_estimate_interest (false),
+                   created_at, updated_at
 budget_schedules   id, user_id → users (unique for now), type, anchor_date,
                    opening_cents, created_at
 periods            id, user_id → users, schedule_id → budget_schedules, seq,
@@ -764,7 +771,7 @@ PUT    /api/transactions/order         { ids }
 POST   /api/transactions/import        { transactions (1 to 500), dryRun?, addEarlierPeriods?, restoreDeleted? } → what was (or would be) saved; all or nothing
 POST   /api/transactions/split         { name, kind, occursAt, note?, billIncomeId?, categoryId?, finishEarly?, roundUp?, items (1 to 10: label, amountCents, dueDate), dryRun? } → { payments, later, waitingId, splitId, current }; one transaction per period up to the furthest one, the rest kept as waiting payments; all or nothing (phase 27)
 GET    /api/balances                   { balances (by name), totals: { owedCents, heldCents }, asks, settings }
-PUT    /api/balances/settings          { checkEveryDays (14|30|61|91), checksPerDay (1 to 5) } → { settings }
+PUT    /api/balances/settings          { checkEveryDays (14|30|61|91), checksPerDay (1 to 5), estimateInterest } → { settings }
 POST   /api/balances/snooze-today      every item asked about today waits a day → 204
 GET    /api/balances/:billIncomeId     { balance, checks (newest first), since (paid since the last, oldest first) }
 POST   /api/balances/:billIncomeId     starts tracking { balanceCents, aprBps?, asOf?, checkEveryDays? } → 201 { balance }

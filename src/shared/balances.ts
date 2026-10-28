@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_OPENING_CENTS, type BillOrIncomeKind } from "./billsIncome.ts";
-import { addDays, isLocalDateTime, type LocalDate, type LocalDateTime } from "./dates.ts";
+import { addDays, dateOf, diffDays, isLocalDateTime, type LocalDate, type LocalDateTime } from "./dates.ts";
 
 // Balances (phase 28): what a bill or transfer's own account owes or holds, checked by hand
 // now and then and estimated in between. See "Balances" in docs/plan/domain.md.
@@ -60,6 +60,44 @@ export function monthlyInterestCents(balanceCents: number, aprBps: number | null
   if (aprBps === null) return null;
   return Math.round((Math.abs(balanceCents) * aprBps) / 10_000 / 12);
 }
+
+/**
+ * The last check carried forward: every paid transaction since it, oldest first, and, when
+ * `interestUntil` is given and the check has a rate, rough interest up to that day. Interest
+ * is simple daily interest at APR / 365 on the balance as it stood, added in at each payment,
+ * so it grows what is owed and what is held alike. Days after `interestUntil` earn nothing.
+ */
+export function estimateBalance(
+  check: { balanceCents: number; aprBps: number | null; asOf: LocalDateTime },
+  since: ReadonlyArray<{ amountCents: number; occursAt: LocalDateTime }>,
+  interestUntil: LocalDate | null,
+): { estimateCents: number; interestCents: number } {
+  const { aprBps } = check;
+  let balanceCents = check.balanceCents;
+  let interestCents = 0;
+  let from = dateOf(check.asOf);
+  const accrue = (to: LocalDate) => {
+    if (interestUntil === null || aprBps === null) return;
+    const end = to < interestUntil ? to : interestUntil;
+    const days = diffDays(from, end);
+    if (days <= 0) return;
+    const cents = Math.round((Math.abs(balanceCents) * aprBps * days) / 10_000 / 365);
+    const interest = balanceCents < 0 ? -cents : cents;
+    balanceCents += interest;
+    interestCents += interest;
+    from = end;
+  };
+  for (const transaction of since) {
+    accrue(dateOf(transaction.occursAt));
+    balanceCents -= transaction.amountCents;
+  }
+  if (interestUntil !== null) accrue(interestUntil);
+  return { estimateCents: balanceCents, interestCents };
+}
+
+/** Whether a balance has moved since its last check, by payments or by interest. */
+export const isEstimate = (balance: Pick<TrackedBalance, "sinceCount" | "interestCents">): boolean =>
+  balance.sinceCount > 0 || balance.interestCents !== 0;
 
 /** "24.99%", "5%". */
 export function formatApr(aprBps: number): string {
@@ -222,6 +260,8 @@ export const balanceSettingsSchema = z.object({
     .int("Choose how many")
     .min(1, "At least one a day")
     .max(MAX_CHECKS_PER_DAY, `At most ${MAX_CHECKS_PER_DAY} a day`),
+  /** Add rough interest at each balance's APR to its estimate between checks. */
+  estimateInterest: z.boolean(),
 });
 export type BalanceSettings = z.output<typeof balanceSettingsSchema>;
 
@@ -258,8 +298,13 @@ export type TrackedBalance = {
   billIncomeId: string;
   name: string;
   kind: BillOrIncomeKind;
-  /** The last check, plus every paid transaction tied to the item dated after it. */
+  /**
+   * The last check, plus every paid transaction tied to the item dated after it, plus rough
+   * interest since when Settings has that on (`estimateBalance`).
+   */
   estimateCents: number;
+  /** The rough interest in the estimate: 0 with the setting off or no rate. Signed like the balance. */
+  interestCents: number;
   lastCheck: BalanceCheck;
   /** How many paid transactions since the last check the estimate counts. */
   sinceCount: number;

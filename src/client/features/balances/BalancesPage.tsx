@@ -1,4 +1,4 @@
-import { Landmark, Plus } from "lucide-react";
+import { Landmark, Plus, Search, SearchX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import type { TrackedBalance } from "../../../shared/balances.ts";
@@ -66,6 +66,7 @@ export function BalancesPage() {
   const [tracking, setTracking] = useState<{ open: boolean; billIncomeId?: string | null }>({ open: false });
   // The id is kept after closing so the dialog doesn't empty while it fades out.
   const [history, setHistory] = useState<{ open: boolean; balance?: TrackedBalance }>({ open: false });
+  const [search, setSearch] = useState("");
 
   // Arriving from a recurring item's detail view opens its history, or starts tracking it.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -82,7 +83,10 @@ export function BalancesPage() {
     }
   }, [itemParam, trackParam, balances.data, setSearchParams]);
 
-  const due = (balances.data?.balances ?? []).filter((balance) => balance.due && !balance.archived);
+  // The search narrows both lists, never the totals.
+  const needle = search.trim().toLowerCase();
+  const visible = (balances.data?.balances ?? []).filter((balance) => balance.name.toLowerCase().includes(needle));
+  const due = visible.filter((balance) => balance.due && !balance.archived);
   const open = (balance: TrackedBalance) => setHistory({ open: true, balance });
 
   return (
@@ -123,6 +127,19 @@ export function BalancesPage() {
 
           <OverTime />
 
+          <div className="relative min-w-48 sm:max-w-xs">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search"
+              aria-label="Search balances"
+              autoComplete="off"
+              className="min-h-11 w-full rounded-lg border border-border bg-surface pr-3 pl-9 text-base text-fg placeholder:text-muted focus:outline-2 focus:outline-offset-1 focus:outline-ring"
+            />
+          </div>
+
           {due.length > 0 && (
             <section>
               <h2 className="mb-2 text-base font-semibold text-fg">Due for a check ({due.length})</h2>
@@ -138,29 +155,35 @@ export function BalancesPage() {
             </section>
           )}
 
-          <section>
-            <h2 className="mb-2 text-base font-semibold text-fg">All balances</h2>
-            <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
-              {balances.data.balances.map((balance) => (
-                <li key={balance.billIncomeId}>
-                  <button
-                    type="button"
-                    onClick={() => open(balance)}
-                    className="flex min-h-11 w-full flex-col items-start gap-0.5 rounded-xl border border-border bg-surface px-4 py-3 text-left hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  >
-                    <span className="font-medium break-words text-fg">
-                      {balance.name}
-                      {balance.archived && <span className="font-normal text-muted"> · ended</span>}
-                    </span>
-                    <span className="text-sm text-muted">{estimateLine(balance)}</span>
-                    <span className={cn("text-sm", balance.due ? "font-medium text-warning" : "text-muted")}>
-                      {balance.due ? "Due for a check" : `Next check around ${formatDay(balance.nextCheckOn)}`}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {visible.length === 0 ? (
+            <Card>
+              <EmptyState icon={SearchX} title="Nothing matches" description="Try a different search." />
+            </Card>
+          ) : (
+            <section>
+              <h2 className="mb-2 text-base font-semibold text-fg">All balances</h2>
+              <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
+                {visible.map((balance) => (
+                  <li key={balance.billIncomeId}>
+                    <button
+                      type="button"
+                      onClick={() => open(balance)}
+                      className="flex min-h-11 w-full flex-col items-start gap-0.5 rounded-xl border border-border bg-surface px-4 py-3 text-left hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <span className="font-medium break-words text-fg">
+                        {balance.name}
+                        {balance.archived && <span className="font-normal text-muted"> · ended</span>}
+                      </span>
+                      <span className="text-sm text-muted">{estimateLine(balance)}</span>
+                      <span className={cn("text-sm", balance.due ? "font-medium text-warning" : "text-muted")}>
+                        {balance.due ? "Due for a check" : `Next check around ${formatDay(balance.nextCheckOn)}`}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       )}
 

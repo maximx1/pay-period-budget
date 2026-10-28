@@ -134,6 +134,13 @@
       "when": 1792763445275,
       "tag": "0018_transaction_late_payment",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1793209019700,
+      "tag": "0019_balance_estimate_interest",
+      "breakpoints": true
     }
   ]
 }

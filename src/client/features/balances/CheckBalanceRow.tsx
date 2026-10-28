@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
-import { formatApr, type TrackedBalance } from "../../../shared/balances.ts";
+import { formatApr, isEstimate, type TrackedBalance } from "../../../shared/balances.ts";
 import { dateOf, formatDay } from "../../../shared/dates.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { useToast } from "../../components/ui/Toaster.tsx";
@@ -30,7 +30,7 @@ export function estimateLine(balance: TrackedBalance): string {
   const rate = balance.lastCheck.aprBps === null ? "" : ` · ${formatApr(balance.lastCheck.aprBps)}`;
   // A rate over parts is their blend: the count says so.
   const parts = balance.parts.length > 0 ? ` · ${balance.parts.length} parts` : "";
-  return `${balance.sinceCount > 0 ? "Estimated " : ""}${shownBalance(balance.estimateCents)} · ${checked}${rate}${parts}`;
+  return `${isEstimate(balance) ? "Estimated " : ""}${shownBalance(balance.estimateCents)} · ${checked}${rate}${parts}`;
 }
 
 /**

@@ -1,0 +1,1 @@
+ALTER TABLE `user_settings` ADD `balance_estimate_interest` integer DEFAULT false NOT NULL;

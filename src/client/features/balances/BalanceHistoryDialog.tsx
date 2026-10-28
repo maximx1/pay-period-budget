@@ -7,6 +7,7 @@ import {
   type BalanceHistoryResponse,
   type CheckEveryDays,
   formatApr,
+  isEstimate,
   parseAprInput,
   type TrackedBalance,
   type TrackedBalancePart,
@@ -110,7 +111,7 @@ function Loaded({ data, onClose }: { data: BalanceHistoryResponse; onClose: () =
   const interest = balance.monthlyInterestCents;
   // Oldest first along the bottom, then where the estimate has got to since.
   const points = [...checks].reverse().map((check) => ({ label: formatDay(dateOf(check.asOf)), cents: check.balanceCents }));
-  if (balance.sinceCount > 0) points.push({ label: "Now (estimated)", cents: balance.estimateCents });
+  if (isEstimate(balance)) points.push({ label: "Now (estimated)", cents: balance.estimateCents });
 
   const failed = (error: unknown) =>
     toast(error instanceof ApiError ? error.message : "Couldn't save that. Try again.", { variant: "error" });
@@ -119,7 +120,7 @@ function Loaded({ data, onClose }: { data: BalanceHistoryResponse; onClose: () =
     <div className="flex flex-col gap-5">
       {/* The balance and the interest have a row each: "owed" after a large amount needs the width. */}
       <dl className="grid grid-cols-2 gap-2">
-        <Figure wide label={balance.sinceCount > 0 ? "Estimated balance" : "Balance"} value={shownBalance(balance.estimateCents)} />
+        <Figure wide label={isEstimate(balance) ? "Estimated balance" : "Balance"} value={shownBalance(balance.estimateCents)} />
         <Figure label="Last checked" value={formatDay(dateOf(balance.lastCheck.asOf))} />
         <Figure
           // Over parts it is their blend, weighted by balance; each part's own is changed below.
@@ -208,9 +209,9 @@ function Loaded({ data, onClose }: { data: BalanceHistoryResponse; onClose: () =
         />
       )}
 
-      {since.length > 0 && (
+      {isEstimate(balance) && (
         <section>
-          <h3 className="mb-1 text-sm font-semibold text-fg">Paid since the last check</h3>
+          <h3 className="mb-1 text-sm font-semibold text-fg">Since the last check</h3>
           <ul className="flex flex-col divide-y divide-border text-sm">
             {since.map((row) => (
               <li key={row.id} className="flex items-baseline justify-between gap-3 py-2">
@@ -221,6 +222,14 @@ function Loaded({ data, onClose }: { data: BalanceHistoryResponse; onClose: () =
                 <span className="shrink-0 tabular-nums text-fg">{formatCents(-row.amountCents, { showPlus: true })}</span>
               </li>
             ))}
+            {balance.interestCents !== 0 && (
+              <li className="flex items-baseline justify-between gap-3 py-2">
+                <span className="min-w-0 break-words text-fg">
+                  Interest <span className="text-muted">· rough, to today</span>
+                </span>
+                <span className="shrink-0 tabular-nums text-fg">{formatCents(balance.interestCents, { showPlus: true })}</span>
+              </li>
+            )}
           </ul>
         </section>
       )}

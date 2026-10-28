@@ -151,6 +151,32 @@ describe("tracking a balance", () => {
     expect((await response.json()).balance.lastCheck).toMatchObject({ balanceCents: -90_000, aprBps: 500, asOf: "2026-01-17T12:00" });
   });
 
+  it("adds rough interest between checks only while the setting is on", async () => {
+    const loan = await addItem(ann, "Loan");
+    // 18.25% is 0.05% a day: 50 cents a day on $1,000.
+    await track(ann, loan.id, { balanceCents: -100_000, aprBps: 1825 });
+    await pay(ann, loan.id, "2026-01-25", 20_000);
+    t.clock.advance(30 * DAY); // 2026-02-14
+    expect((await list(ann)).settings.estimateInterest).toBe(false);
+    expect((await history(ann, loan.id)).balance).toMatchObject({ estimateCents: -80_000, interestCents: 0 });
+
+    const on = { checkEveryDays: 30, checksPerDay: 3, estimateInterest: true };
+    expect((await ann.put("/api/balances/settings", on)).status).toBe(200);
+    // 10 days on $1,000 (-$5.00), the payment, then 20 days on $805.00 (-$8.05).
+    expect((await history(ann, loan.id)).balance).toMatchObject({ estimateCents: -81_305, interestCents: -1_305 });
+    expect((await list(ann)).totals.owedCents).toBe(81_305);
+    const totals = (await (await ann.get(`/api/bills-income/${loan.id}/transactions`)).json()).totals;
+    expect(totals.balanceCents).toBe(-81_305);
+
+    // "Looks right" takes the interest into the check, and it starts again from there.
+    const response = await ann.post(`/api/balances/${loan.id}/looks-right`);
+    expect((await response.json()).balance).toMatchObject({ lastCheck: { balanceCents: -81_305 }, interestCents: 0 });
+
+    t.clock.advance(10 * DAY);
+    expect((await ann.put("/api/balances/settings", { ...on, estimateInterest: false })).status).toBe(200);
+    expect((await history(ann, loan.id)).balance).toMatchObject({ estimateCents: -81_305, interestCents: 0 });
+  });
+
   it("is only for a bill or a transfer, once, and keeps an item from becoming an income while tracked", async () => {
     const pay = await addItem(ann, "Paycheck", { kind: "income" });
     let response = await ann.post(`/api/balances/${pay.id}`, { balanceCents: 0 });
@@ -267,12 +293,13 @@ describe("asking for checks", () => {
     expect(await asked()).toEqual(["Discover", "Equity line", "Car loan"]);
     expect((await list(ann)).balances.find((b) => b.name === "Boat loan")).toMatchObject({ nextCheckOn: "2026-02-18", due: false });
 
-    const response = await ann.put("/api/balances/settings", { checkEveryDays: 14, checksPerDay: 1 });
+    const response = await ann.put("/api/balances/settings", { checkEveryDays: 14, checksPerDay: 1, estimateInterest: true });
     expect(response.status).toBe(200);
     expect(await asked()).toEqual(["Discover"]);
-    expect((await list(ann)).settings).toEqual({ checkEveryDays: 14, checksPerDay: 1 });
+    expect((await list(ann)).settings).toEqual({ checkEveryDays: 14, checksPerDay: 1, estimateInterest: true });
     expect((await ann.post(`/api/balances/${ids.Amex}/snooze`, { days: 2 })).status).toBe(400);
-    expect((await ann.put("/api/balances/settings", { checkEveryDays: 14, checksPerDay: 6 })).status).toBe(400);
+    expect((await ann.put("/api/balances/settings", { checkEveryDays: 14, checksPerDay: 6, estimateInterest: true })).status).toBe(400);
+    expect((await ann.put("/api/balances/settings", { checkEveryDays: 14, checksPerDay: 1 })).status).toBe(400);
   });
 
   it("adds up what is owed and what is held", async () => {
@@ -287,6 +314,33 @@ describe("asking for checks", () => {
 
 describe("a balance in parts", () => {
   const parts = (balance: TrackedBalance) => balance.parts.map(({ name, estimateCents, aprBps }) => [name, estimateCents, aprBps]);
+
+  it("shares rough interest out over its parts as it does a payment, and keeps it when it looks right", async () => {
+    const loan = await addItem(ann, "Student loan");
+    await track(ann, loan.id, {
+      parts: [
+        { name: "1-01", balanceCents: -1_200_000, aprBps: 600 },
+        { name: "1-02", balanceCents: -600_000, aprBps: 300 },
+        { name: "1-03", balanceCents: -200_000 },
+      ],
+    });
+    expect((await ann.put("/api/balances/settings", { checkEveryDays: 30, checksPerDay: 3, estimateInterest: true })).status).toBe(200);
+    t.clock.advance(30 * DAY);
+
+    // 30 days at the blended 5% on $20,000: $82.19, shared 60%, 30% and 10%.
+    const { balance } = await history(ann, loan.id);
+    expect(balance).toMatchObject({ estimateCents: -2_008_219, interestCents: -8_219 });
+    expect(parts(balance)).toEqual([
+      ["1-01", -1_204_931, 600],
+      ["1-02", -602_466, 300],
+      ["1-03", -200_822, null],
+    ]);
+
+    const response = await ann.post(`/api/balances/${loan.id}/looks-right`);
+    const after = (await response.json()).balance as TrackedBalance;
+    expect(after).toMatchObject({ estimateCents: -2_008_219, interestCents: 0, lastCheck: { balanceCents: -2_008_219 } });
+    expect(parts(after)).toEqual(parts(balance));
+  });
 
   it("adds its parts up, and shares a payment out over them by balance", async () => {
     const loan = await addItem(ann, "Student loan");

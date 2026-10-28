@@ -99,6 +99,8 @@ export const userSettings = sqliteTable("user_settings", {
   balanceCheckDays: integer("balance_check_days").notNull().default(DEFAULT_CHECK_EVERY_DAYS),
   /** The most checks to ask for on the home screen in one day. */
   balanceChecksPerDay: integer("balance_checks_per_day").notNull().default(DEFAULT_CHECKS_PER_DAY),
+  /** Add rough interest at each tracked balance's APR to its estimate between checks. */
+  balanceEstimateInterest: integer("balance_estimate_interest", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });

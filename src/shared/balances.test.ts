@@ -3,6 +3,7 @@ import {
   asksFor,
   balanceCheckInputSchema,
   blendedAprBps,
+  estimateBalance,
   formatApr,
   monthlyInterestCents,
   nextCheckOn,
@@ -147,5 +148,27 @@ describe("a check's input", () => {
     ["owed and in it at once", { parts: [part("A", -1), part("B", 2)] }, { parts: "Every part is owed, or every part is in it" }],
   ])("%s", (_name, input, expected) => {
     expect(issues(input)).toEqual(expected);
+  });
+});
+
+describe("estimateBalance", () => {
+  // 18.25% is 0.05% a day: 50 cents a day on $1,000.
+  type Check = Parameters<typeof estimateBalance>[0];
+  type Since = Parameters<typeof estimateBalance>[1];
+  const owed: Check = { balanceCents: -100_000, aprBps: 1825, asOf: "2026-01-01T09:00" };
+  const sent = { amountCents: -20_000, occursAt: "2026-01-11T00:00" };
+
+  it.each<[string, Check, Since, string | null, number, number]>([
+    ["no interest asked for: only the payments", owed, [sent], null, -80_000, 0],
+    ["thirty days owed", owed, [], "2026-01-31", -101_500, -1_500],
+    ["thirty days held", { ...owed, balanceCents: 100_000 }, [], "2026-01-31", 101_500, 1_500],
+    // 10 days on $1,000 (-$5.00), the payment, then 20 days on $805.00 (-$8.05).
+    ["interest up to a payment, then on what is left", owed, [sent], "2026-01-31", -81_305, -1_305],
+    ["a payment dated after the day stops nothing", owed, [{ ...sent, occursAt: "2026-02-10T00:00" }], "2026-01-31", -81_500, -1_500],
+    ["no rate", { ...owed, aprBps: null }, [sent], "2026-01-31", -80_000, 0],
+    ["checked today", owed, [], "2026-01-01", -100_000, 0],
+    ["nothing owed earns nothing", { ...owed, balanceCents: 0 }, [], "2026-01-31", 0, 0],
+  ])("%s", (_, check, since, until, estimateCents, interestCents) => {
+    expect(estimateBalance(check, since, until)).toEqual({ estimateCents, interestCents });
   });
 });

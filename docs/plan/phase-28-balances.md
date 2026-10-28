@@ -249,3 +249,19 @@ Asked for: "a total combined chart with debt and savings on the balances page".
 **Checked in the browser** on the dev account at 1024px and 360px, after adding two earlier
 pay periods and back-dated checks there: three points, the readout and the table matching
 the API. The Reports page still shows its cards and Table buttons.
+
+## Added 2026-10-26: interest in the estimate, and a search
+
+- Settings > Balance checks has "Add interest between checks", off by default (migration
+  `0019`). On, each estimate gathers rough simple daily interest at its last APR from the
+  check to today (`estimateBalance`, see "Balances" in `domain.md`). The owner asked for it
+  rough and switchable. The history dialog lists it under "Since the last check" as
+  "Interest · rough, to today"; `list_balances` in the MCP mentions it. "Looks right" now
+  records the estimate with its interest, so accepting it no longer drops what built up.
+- The Balances page has a search box like the Recurring one, by name; it narrows both
+  lists, never the totals.
+- Merged on 2026-10-28 with balances in parts (phase 32), which were built meanwhile on
+  another machine: the interest is worked out on the whole at the check's rate (over parts,
+  their blend) and shared over the parts by balance, as a payment is; "Looks right" records
+  each part with its share. The migration was renumbered from `0016` to `0019` to follow
+  that machine's `0016` to `0018`. "Over time" adds no interest.
