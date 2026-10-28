@@ -14,9 +14,20 @@ import { useToast } from "../../components/ui/Toaster.tsx";
 import { ApiError } from "../../lib/api.ts";
 import { cn } from "../../lib/cn.ts";
 import { useBillsIncome } from "../billsIncome/api.ts";
+import { useCategories } from "../categories/api.ts";
 import { useImportTransactions } from "../transactions/api.ts";
 import { useScanScreenshot } from "./api.ts";
-import { type Draft, draftsFromRows, importRows, problemWith, wantsALook, withDryRun } from "./review.ts";
+import {
+  canBeExisting,
+  categoryOf,
+  type Draft,
+  draftsFromRows,
+  existingFor,
+  importRows,
+  problemWith,
+  wantsALook,
+  withDryRun,
+} from "./review.ts";
 
 type ScanImportDialogProps = {
   open: boolean;
@@ -130,7 +141,15 @@ function ScanImport({ files, onClose }: { files: readonly File[]; onClose: () =>
         restoreDeleted: ticked.some((draft) => draft.skipped === "deleted"),
         transactions: rows,
       });
-      toast(`Imported ${result.created} transaction${result.created === 1 ? "" : "s"}`);
+      const marked = result.markedPaid.length;
+      toast(
+        [
+          (result.created > 0 || marked === 0) && `Imported ${result.created} transaction${result.created === 1 ? "" : "s"}`,
+          marked > 0 && `${result.created > 0 ? "marked" : "Marked"} ${marked} you'd entered as paid`,
+        ]
+          .filter(Boolean)
+          .join(" and "),
+      );
       onClose();
     } catch (error) {
       setImportError(errorMessage(error));
@@ -179,8 +198,9 @@ function ScanImport({ files, onClose }: { files: readonly File[]; onClose: () =>
         </>
       )}
 
-      {/* Stays in reach at the foot of the tray however long the list. */}
-      <div className="sticky bottom-0 mt-auto -mx-5 -mb-[calc(1.25rem+env(safe-area-inset-bottom))] border-t border-border bg-surface px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+      {/* Stays in reach at the foot of the tray however long the list. Sticking keeps clear
+          of the scroll area's bottom padding, so the offset cancels it: rows don't show below. */}
+      <div className="sticky bottom-[calc(-1.25rem-env(safe-area-inset-bottom))] mt-auto -mx-5 -mb-[calc(1.25rem+env(safe-area-inset-bottom))] border-t border-border bg-surface px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
         {importError && <p className="mb-2 text-sm text-danger">{importError}</p>}
         {blocked.length > 0 && (
           <p className="mb-2 text-sm text-danger">
@@ -233,22 +253,39 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
   const items = useBillsIncome();
   const choices = (items.data ?? []).filter((item) => !item.archived || item.id === draft.billIncomeId);
   const billName = choices.find((item) => item.id === draft.billIncomeId)?.name;
+  const categories = useCategories().data ?? [];
+  const categoryId = categoryOf(draft, (id) => items.data?.find((item) => item.id === id)?.categoryId);
+  const categoryName = categories.find((category) => category.id === categoryId)?.name;
   const cents = parseMoneyInput(draft.amount);
   const problem = problemWith(draft);
   const held = draft.skipped === "held";
+  const existing = existingFor(draft);
 
-  const notes: Array<{ icon: ReactNode; text: string; tone: "warning" | "muted" }> = [];
+  const notes: Array<{ icon: ReactNode; text: string; tone: "warning" | "muted"; action?: { label: string; change: Partial<Draft> } }> = [];
   if (held) notes.push({ icon: <CopyCheck className="size-4" />, text: "Already imported from a screenshot before.", tone: "muted" });
   if (draft.skipped === "deleted") {
     notes.push({ icon: <Info className="size-4" />, text: "Imported before and then deleted. Tick it to bring it back.", tone: "muted" });
   }
   if (draft.duplicate) {
-    const { existing, daysApart } = draft.duplicate;
-    notes.push({
-      icon: <TriangleAlert className="size-4 text-warning" />,
-      text: `May already be in your budget: ${existing.name}, ${formatCents(Math.abs(existing.amountCents))}, ${formatDay(dateOf(existing.occursAt))}${daysApart ? ` (${daysApart} day${daysApart === 1 ? "" : "s"} apart)` : ""}.`,
-      tone: "warning",
-    });
+    const { existing: match, daysApart } = draft.duplicate;
+    const described = `${match.name}, ${formatCents(Math.abs(match.amountCents))}, ${formatDay(dateOf(match.occursAt))}${daysApart ? ` (${daysApart} day${daysApart === 1 ? "" : "s"} apart)` : ""}`;
+    if (existing) {
+      notes.push({
+        icon: <CircleCheck className="size-4 text-primary" />,
+        text: `Matches ${described}, not paid yet. Importing marks that one paid with this date and amount, instead of adding another.`,
+        tone: "muted",
+        action: { label: "Add as a new one instead", change: { sameAs: false } },
+      });
+    } else if (canBeExisting(draft)) {
+      notes.push({
+        icon: <TriangleAlert className="size-4 text-warning" />,
+        text: `May already be in your budget: ${described}, not paid yet.`,
+        tone: "warning",
+        action: { label: "Mark that one paid instead", change: { sameAs: true, include: true } },
+      });
+    } else {
+      notes.push({ icon: <TriangleAlert className="size-4 text-warning" />, text: `May already be in your budget: ${described}.`, tone: "warning" });
+    }
   }
   if (draft.flags.includes("hard_to_read")) {
     notes.push({ icon: <TriangleAlert className="size-4 text-warning" />, text: "Hard to read. Check the name and the amount.", tone: "warning" });
@@ -256,7 +293,7 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
   if (draft.flags.includes("no_date") && !draft.date) {
     notes.push({ icon: <TriangleAlert className="size-4 text-warning" />, text: "No date could be read. Give it one to import it.", tone: "warning" });
   }
-  if (draft.suggestion && draft.billIncomeId === draft.suggestion.billIncomeId) {
+  if (!existing && draft.suggestion && draft.billIncomeId === draft.suggestion.billIncomeId) {
     notes.push({
       icon: <CircleCheck className="size-4 text-primary" />,
       text: draft.countsToward
@@ -294,7 +331,8 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
             </span>
             <span className="mt-0.5 block truncate text-sm text-muted">
               {draft.date ? formatDay(draft.date) : "No date"}
-              {billName && ` · ${billName}`}
+              {existing ? ` · marks ${existing.name} paid` : billName && ` · ${billName}`}
+              {categoryName && ` · ${categoryName}`}
               {draft.balanceCents !== null && ` · balance ${formatCents(draft.balanceCents)}`}
             </span>
           </span>
@@ -309,7 +347,14 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
               <span className="mt-0.5 shrink-0" aria-hidden>
                 {note.icon}
               </span>
-              {note.text}
+              <span className="flex min-w-0 flex-col items-start">
+                {note.text}
+                {note.action && (
+                  <button type="button" className={cn(linkButton, "-mx-2")} onClick={() => onChange(note.action!.change)}>
+                    {note.action.label}
+                  </button>
+                )}
+              </span>
             </li>
           ))}
         </ul>
@@ -317,7 +362,10 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
 
       {open && (
         <div className="mt-3 flex flex-col gap-3 pl-10">
-          <TextField label="Name" value={draft.name} maxLength={100} autoComplete="off" onChange={(event) => onChange({ name: event.target.value })} />
+          {/* The existing transaction keeps its own name and recurring item. */}
+          {!existing && (
+            <TextField label="Name" value={draft.name} maxLength={100} autoComplete="off" onChange={(event) => onChange({ name: event.target.value })} />
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <TextField label="Date" type="date" value={draft.date} onChange={(event) => onChange({ date: event.target.value })} />
             <TextField
@@ -328,12 +376,20 @@ function DraftRow({ draft, onChange }: { draft: Draft; onChange: (change: Partia
             />
           </div>
           <SegmentedControl label="Type" options={kindOptions} value={draft.kind} onChange={(kind) => onChange({ kind })} />
-          {choices.length > 0 && (
+          {!existing && choices.length > 0 && (
             <SelectField
               label="Recurring item"
               options={[{ value: "", label: "None" }, ...choices.map((item) => ({ value: item.id, label: item.name }))]}
               value={draft.billIncomeId}
               onChange={(event) => onChange({ billIncomeId: event.target.value })}
+            />
+          )}
+          {categories.length > 0 && (
+            <SelectField
+              label="Category"
+              options={[{ value: "", label: "None" }, ...categories.map((category) => ({ value: category.id, label: category.name }))]}
+              value={categoryId}
+              onChange={(event) => onChange({ categoryId: event.target.value })}
             />
           )}
           {problem && <p className="text-sm text-danger">{problem}</p>}

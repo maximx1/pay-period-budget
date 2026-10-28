@@ -124,3 +124,30 @@ picker, which should offer the gallery, but it has not been tried); a real model
 Docker image with the two new packages (no Docker on the development machine); a dark-mode
 bank app's screenshot (tesseract inverts light-on-dark text itself, untried); a list so
 tight that two transactions sit closer than a line apart, which would be read as one.
+
+## Later changes
+
+**2026-10-28: a category on each row, and the review's layout.** Each found row has a
+Category field under Recurring item. Until one is chosen it shows, and the import uses, the
+recurring item's category (the server's own rule for a row tied to one, so the field is
+left out of the request); choosing one, None included, sends it. No "New category…" here:
+that stays in the transaction dialog.
+
+Two layout faults the owner hit: the Type switch's hidden radio inputs (`sr-only`, so
+absolutely positioned) were placed against the `<dialog>` rather than its scrolling body,
+which made the dialog taller than itself; focusing one scrolled the whole dialog, hiding the
+title and leaving a blank band under the footer. The body in `Dialog` is now `relative`, which
+fixes it for every dialog. And the sticky footer stopped short of the bottom by the body's
+padding, so rows showed beneath it; its `bottom` now cancels that padding.
+
+**2026-10-28: a found row can be a transaction already entered.** Asked for the same day:
+when a row's possible duplicate is something typed in and not yet paid (a planned grocery
+run), the review starts with the row ticked as that transaction: "Matches …, not paid yet.
+Importing marks that one paid with this date and amount, instead of adding another", with
+"Add as a new one instead" beside it. The import sends `sameAs` (domain.md, "Importing"),
+which marks it paid with the bank's date and amount and stores the row's import key on it,
+so reading the screenshot again says "Already imported". Name and Recurring item are hidden
+for such a row: the existing one keeps its own. A duplicate that is paid already, or an entry
+a recurring item added, is unchanged: unticked, and the latter is paid toward as before.
+Matching is still same amount within three days, so a planned $22.00 is not matched to a
+$22.62 charge.

@@ -227,6 +227,12 @@ export const importRowSchema = transactionInputSchema.extend({
    * skipped, which makes an import safe to repeat.
    */
   importKey: z.string().trim().min(1, "Enter a key or leave it out").max(100, "Keep the key under 100 characters").optional(),
+  /**
+   * An upcoming transaction already in the budget that this row is. No new one is added:
+   * that one is marked paid and takes the row's date, amount and import key, and the
+   * row's category when it names one. Its name, note and recurring item stay.
+   */
+  sameAs: idSchema.optional(),
 });
 export type ImportRow = z.output<typeof importRowSchema>;
 
@@ -244,6 +250,18 @@ export const transactionImportSchema = z
       .max(MAX_IMPORT_ROWS, `Send ${MAX_IMPORT_ROWS} transactions or fewer at a time`),
   })
   .superRefine(({ transactions }, context) => {
+    const sameAsFirst = new Map<string, number>();
+    for (const [index, row] of transactions.entries()) {
+      if (typeof row?.sameAs !== "string") continue;
+      const issue = (field: string, message: string) => context.addIssue({ code: "custom", path: ["transactions", index, field], message });
+      // The transaction it is keeps its own links; there is no new one to tie.
+      if (row.countsToward !== undefined) issue("countsToward", "A row that is an existing transaction can't also pay toward one");
+      if (row.billIncomeId != null) issue("billIncomeId", "A row that is an existing transaction keeps that one's recurring item");
+      const earlier = sameAsFirst.get(row.sameAs);
+      if (earlier === undefined) sameAsFirst.set(row.sameAs, index);
+      else issue("sameAs", `Row ${earlier} of this request is that transaction already`);
+    }
+
     const firstUse = new Map<string, number>();
     for (const [index, row] of transactions.entries()) {
       if (typeof row?.importKey !== "string") continue;
@@ -308,6 +326,8 @@ export type TransactionImportResponse = {
   possibleDuplicates: PossibleDuplicate[];
   /** Upcoming entries that rows of this request paid toward, and what is left of each. */
   countedToward: CountedToward[];
+  /** Rows with `sameAs`: the existing transaction each one marked paid, as it now is. Not counted in `created`. */
+  markedPaid: Array<{ index: number; transaction: Transaction }>;
   /**
    * For rows that say nothing about a bill or income: which one each probably belongs to.
    * A report only. To accept one, put its `billIncomeId` (and `countsToward`) on the row.

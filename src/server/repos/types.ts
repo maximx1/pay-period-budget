@@ -211,6 +211,7 @@ export type TransactionRecordPatch = Partial<
     | "categoryId"
     | "splitShares"
     | "latePayment"
+    | "importKey"
   >
 >;
 

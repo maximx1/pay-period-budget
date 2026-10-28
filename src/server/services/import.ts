@@ -12,7 +12,7 @@ import { AppError } from "../lib/errors.ts";
 import type { DataStore, PeriodRecord, Repos, StoredShare, TransactionRecord } from "../repos/types.ts";
 import { applyLeftoverDelta } from "./carry.ts";
 import { type PeriodService, TOO_FAR_BACK } from "./periods.ts";
-import { createLinkPlanner } from "./billIncomeLinks.ts";
+import { createLinkPlanner, NO_SUCH_CATEGORY } from "./billIncomeLinks.ts";
 import { toTransaction } from "./transactionMapper.ts";
 
 export type ImportService = ReturnType<typeof createImportService>;
@@ -242,10 +242,13 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
       else if (key !== undefined && deleted.has(key)) skipped.push({ index: entry.index, importKey: key, reason: "deleted" });
       else fresh.push(entry);
     }
+    // A row that is a transaction already held changes that one; the rest are new.
+    const same = fresh.filter(({ row }) => row.sameAs !== undefined);
+    const added = fresh.filter(({ row }) => row.sameAs === undefined);
 
     // What is already around the incoming dates, including anything the new periods just generated.
     const nearby =
-      fresh.length === 0
+      added.length === 0
         ? []
         : await repos.transactions.listInRange(
             userId,
@@ -254,17 +257,17 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
           );
     // A row that says which entry it pays has been dealt with; the rest are compared.
     const possibleDuplicates = findPossibleDuplicates(
-      fresh.filter(({ row }) => row.countsToward === undefined),
+      added.filter(({ row }) => row.countsToward === undefined),
       nearby,
     );
 
-    const billOrIncomeSuggestions = await suggestBillOrIncome(repos, userId, fresh, possibleDuplicates);
+    const billOrIncomeSuggestions = await suggestBillOrIncome(repos, userId, added, possibleDuplicates);
 
     // Links are checked row by row, in order, so several rows can pay toward one entry.
     const links = createLinkPlanner(repos, userId);
     const linkedTo = new Map<number, { billIncomeId: string | null; categoryId: string | null }>();
     const linkProblems: Record<string, string> = {};
-    for (const { index, row } of fresh) {
+    for (const { index, row } of added) {
       const link = await links.plan({
         billIncomeId: row.billIncomeId,
         countsToward: row.countsToward,
@@ -276,6 +279,17 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
           linkProblems[`transactions.${index}.${field}`] = message;
         }
       } else linkedTo.set(index, link);
+    }
+    const sameAs = new Map<number, TransactionRecord>();
+    for (const { index, row } of same) {
+      const record = await repos.transactions.findById(userId, row.sameAs!);
+      // Someone else's is unknown, in the same words.
+      if (!record) linkProblems[`transactions.${index}.sameAs`] = "No such transaction";
+      else if (record.status !== "upcoming") linkProblems[`transactions.${index}.sameAs`] = "That transaction is paid already";
+      else sameAs.set(index, record);
+      if (row.categoryId != null && !(await repos.categories.findById(userId, row.categoryId))) {
+        linkProblems[`transactions.${index}.categoryId`] = NO_SUCH_CATEGORY;
+      }
     }
     if (Object.keys(linkProblems).length > 0) {
       const count = new Set(Object.keys(linkProblems).map((path) => path.split(".")[1])).size;
@@ -295,7 +309,7 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
 
     const createdAt = now();
     const perPeriod = new Map<string, { period: PeriodRecord; count: number; netCents: number }>();
-    const records: TransactionRecord[] = fresh.map(({ index, row }) => {
+    const records: TransactionRecord[] = added.map(({ index, row }) => {
       const period = periodOf(dateOf(row.occursAt))!;
       const amountCents = signed(row);
       const tally = perPeriod.get(period.id) ?? { period, count: 0, netCents: 0 };
@@ -328,11 +342,41 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
     });
     await repos.transactions.createMany(records);
 
+    // Each existing transaction a row is: paid now, with the bank's date and amount. It
+    // leaves its own period's figures and joins those of the period its new date is in.
+    const carry = new Map<number, number>();
+    const moveBy = (seq: number, cents: number) => carry.set(seq, (carry.get(seq) ?? 0) + cents);
+    const markedPaid: TransactionImportResponse["markedPaid"] = [];
+    for (const { index, row } of same) {
+      const before = sameAs.get(index)!;
+      const occursAt = row.occursAt;
+      let sortOrder = before.sortOrder;
+      if (occursAt !== before.occursAt) {
+        sortOrder = nextPlace.get(occursAt) ?? (await repos.transactions.maxSortOrderAt(userId, occursAt) ?? -1) + 1;
+        nextPlace.set(occursAt, sortOrder + 1);
+      }
+      const patch = {
+        amountCents: signed(row),
+        occursAt,
+        sortOrder,
+        status: "paid" as const,
+        paidAt: createdAt,
+        importKey: before.importKey ?? row.importKey ?? null,
+        categoryId: row.categoryId === undefined ? before.categoryId : row.categoryId,
+      };
+      await repos.transactions.update(userId, before.id, patch, createdAt);
+      const wasIn = periodOf(dateOf(before.occursAt));
+      if (wasIn) moveBy(wasIn.seq, -before.amountCents);
+      moveBy(periodOf(dateOf(occursAt))!.seq, patch.amountCents);
+      markedPaid.push({ index, transaction: toTransaction({ ...before, ...patch, updatedAt: createdAt }) });
+    }
+
     // One carry per period rather than one per row: the result is the same, since each
     // row's effect on later (or, before the budget, earlier) starting amounts simply adds up.
     const touched = [...perPeriod.values()].sort((a, b) => a.period.seq - b.period.seq);
-    for (const { period, netCents } of touched) {
-      await applyLeftoverDelta(repos, userId, period.seq, netCents, createdAt);
+    for (const { period, netCents } of touched) moveBy(period.seq, netCents);
+    for (const [seq, cents] of [...carry].sort(([a], [b]) => a - b)) {
+      if (cents !== 0) await applyLeftoverDelta(repos, userId, seq, cents, createdAt);
     }
     const countedToward = await links.apply(createdAt);
 
@@ -351,6 +395,7 @@ export function createImportService(deps: { store: DataStore; periods: PeriodSer
       })),
       possibleDuplicates,
       countedToward,
+      markedPaid,
       billOrIncomeSuggestions,
       current:
         before && after

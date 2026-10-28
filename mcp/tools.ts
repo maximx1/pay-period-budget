@@ -916,7 +916,7 @@ export function createTools({ api, readFile, now }: ToolDeps): Tool[] {
         "never retype amounts by hand.\n\n" +
         'The file is a JSON array of rows: {"name": string, "amountCents": positive integer, "kind": "expense" | "income", ' +
         '"occursAt": "YYYY-MM-DDTHH:mm", "paid": true, "note"?: string, "importKey"?: string, "billIncomeId"?: string, ' +
-        '"countsToward"?: string, "categoryId"?: string | null}. Put the bank\'s own description in note: it is how the import learns which rows ' +
+        '"countsToward"?: string, "categoryId"?: string | null, "sameAs"?: string}. Put the bank\'s own description in note: it is how the import learns which rows ' +
         "belong to which bill or income. " +
         "Set paid: true for anything that has already cleared. importKey is your own stable name for the row (the bank's " +
         "transaction id, or date + amount + description + a counter among identical rows): a row whose key was imported " +
@@ -925,10 +925,13 @@ export function createTools({ api, readFile, now }: ToolDeps): Tool[] {
         "billIncomeId ties a row to a bill or income. countsToward says the row pays an upcoming entry that an item " +
         "generated: the entry is replaced by the real payment instead of both being counted. categoryId files a row " +
         "under a category from list_categories; a row tied to a bill or income takes that item's category when it " +
-        "names none, and null says none. The server suggests no categories: decide them in the script.\n\n" +
+        "names none, and null says none. The server suggests no categories: decide them in the script. " +
+        "sameAs names an upcoming transaction already in the budget that the row is (an id from the dry run's possible " +
+        "duplicates): no second one is added; that one is marked paid and takes the row's date, amount and importKey. " +
+        "It keeps its own name and bill or income, so a row with sameAs carries neither billIncomeId nor countsToward.\n\n" +
         "dryRun defaults to true: it reports what would happen and saves nothing. Read the report. It suggests which " +
         "rows belong to which bill or income and lists rows that may repeat something already in the budget; act on " +
-        "those by adding billIncomeId or countsToward to rows, or taking rows out, in the file (better: in the script " +
+        "those by adding billIncomeId, countsToward or sameAs to rows, or taking rows out, in the file (better: in the script " +
         "that writes it). Run the dry run again, show the owner the effect on today's figures, and only then call again " +
         "with dryRun: false. The import is all or nothing: one bad row and nothing is saved.",
       inputSchema: {
@@ -1089,6 +1092,13 @@ function importReport(
         "Run with restoreDeleted: true only if the owner wants them back.",
     );
   }
+  const marked = results.reduce((sum, result) => sum + result.markedPaid.length, 0);
+  if (marked > 0) {
+    lines.push(
+      `${plural(marked, "row")} ${saved ? (marked === 1 ? "was" : "were") : "would be"} matched to ${marked === 1 ? "an upcoming transaction" : "upcoming transactions"} ` +
+        `already in the budget (sameAs), ${saved ? "now" : "which would be"} marked paid instead of added.`,
+    );
+  }
   if (keyless > 0 && !saved) {
     lines.push(`${plural(keyless, "row has", "rows have")} no importKey: importing this file twice would add ${keyless === 1 ? "it" : "them"} twice.`);
   }
@@ -1145,8 +1155,8 @@ function importReport(
       `${plural(duplicates.length, "row")} may repeat a transaction the budget already holds (same amount, within ${DUPLICATE_WINDOW_DAYS} days). ` +
         (saved
           ? "They were imported anyway. For each that is the same payment, delete one of the two."
-          : "They would be imported anyway. For each that is the same payment, take the row out of the file " +
-            "(and update the existing transaction if its date or amount is off). Ask the owner about any that are unclear."),
+          : "They would be imported anyway. For each that is the same payment: when the existing one is upcoming, add " +
+            '"sameAs": its id to the row, which marks it paid; otherwise take the row out of the file. Ask the owner about any that are unclear.'),
       listed(duplicates.map((duplicate) => duplicateLine(duplicate, rows[duplicate.index]))),
     );
   }

@@ -171,6 +171,7 @@ describe("importing transactions", () => {
       ],
       possibleDuplicates: [],
       countedToward: [],
+      markedPaid: [],
       billOrIncomeSuggestions: [],
       current: {
         periodId: periods[2]!.id,
@@ -639,6 +640,115 @@ describe("possible duplicates", () => {
     await addRent(bob, "2026-01-23");
 
     expect(await duplicatesOf(ann, [row("2026-01-20"), row("2026-01-23", { amountCents: 90_000 })])).toEqual([]);
+  });
+});
+
+describe("a row that is a transaction already held", () => {
+  const upcoming = async (client: Client, overrides: Row = {}) => {
+    const response = await client.post("/api/transactions", row("2026-01-25", { name: "Groceries (planned)", note: "weekly shop", paid: false, ...overrides }));
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(201);
+    return ((await response.json()) as { transaction: Transaction }).transaction;
+  };
+  const refusal = async (client: Client, transactions: Row[]) => {
+    const response = await client.post("/api/transactions/import", { transactions });
+    expect(response.status).toBe(400);
+    return ((await response.json()) as { error: { fields: Record<string, string> } }).error.fields;
+  };
+
+  it("marks that one paid with the bank's date and amount, as editing it by hand would, and adds nothing", async () => {
+    const bob = await signUp("bob");
+    const [planned, bobs] = [await upcoming(ann), await upcoming(bob)];
+    // The bank's date is in the next period, and the amount is the real one.
+    const bank = row("2026-01-27", { name: "TOPS MARKETS #576", amountCents: 2612, importKey: "scan:1", sameAs: planned.id });
+
+    const result = await importRows(ann, [bank]);
+    expect(result.created).toBe(0);
+    expect(result.markedPaid).toEqual([
+      {
+        index: 0,
+        transaction: expect.objectContaining({
+          id: planned.id,
+          name: "Groceries (planned)",
+          note: "weekly shop",
+          amountCents: -2612,
+          occursAt: "2026-01-27T00:00",
+          status: "paid",
+          importKey: "scan:1",
+        }),
+      },
+    ]);
+    expect(result.possibleDuplicates).toEqual([]);
+
+    const edited = await bob.patch(`/api/transactions/${bobs.id}`, { status: "paid", amountCents: 2612, occursAt: "2026-01-27T00:00" });
+    expect(edited.status).toBe(200);
+    const [imported, byHand] = [await snapshot("ann"), await snapshot("bob")];
+    expect(imported.periods).toEqual(byHand.periods);
+    expect(imported.transactions.map(({ imported: _, ...rest }) => rest)).toEqual(byHand.transactions.map(({ imported: _, ...rest }) => rest));
+    expect(imported.transactions).toHaveLength(1);
+  });
+
+  it("keeps the row's key, so importing the row again skips it", async () => {
+    const planned = await upcoming(ann);
+    await importRows(ann, [row("2026-01-25", { importKey: "scan:1", sameAs: planned.id })]);
+    const again = await importRows(ann, [row("2026-01-25", { importKey: "scan:1" })]);
+    expect(again).toMatchObject({ created: 0, skipped: [{ index: 0, reason: "held" }] });
+  });
+
+  it("keeps its category unless the row names one, or none", async () => {
+    const category = async (name: string) =>
+      ((await (await ann.post("/api/categories", { name, defaultLimitCents: null })).json()) as { category: { id: string } }).category.id;
+    const [food, fun] = [await category("Food"), await category("Fun")];
+    const [kept, changed, cleared] = [await upcoming(ann, { categoryId: food }), await upcoming(ann, { categoryId: food }), await upcoming(ann, { categoryId: food })];
+
+    const result = await importRows(ann, [
+      row("2026-01-25", { sameAs: kept.id }),
+      row("2026-01-25", { sameAs: changed.id, categoryId: fun }),
+      row("2026-01-25", { sameAs: cleared.id, categoryId: null }),
+    ]);
+    expect(result.markedPaid.map(({ transaction }) => transaction.categoryId)).toEqual([food, fun, null]);
+  });
+
+  it("is reported by a dry run, which changes nothing", async () => {
+    const planned = await upcoming(ann);
+    const before = await snapshot("ann");
+    const result = await importRows(ann, [row("2026-01-26", { sameAs: planned.id })], { dryRun: true });
+    expect(result.markedPaid).toEqual([{ index: 0, transaction: expect.objectContaining({ id: planned.id, status: "paid" }) }]);
+    expect(await snapshot("ann")).toEqual(before);
+  });
+
+  it("must be an upcoming transaction of the caller's own, once per request, with no links of its own", async () => {
+    const bob = await signUp("bob");
+    const [planned, paid, bobs] = [await upcoming(ann), await upcoming(ann, { paid: true }), await upcoming(bob)];
+    await addRent(ann, "2026-01-23");
+    const [rent] = await listed(ann, "2026-01-23", "2026-01-23");
+    const before = await snapshot("ann");
+
+    expect(
+      await refusal(ann, [
+        row("2026-01-25", { sameAs: paid.id }),
+        row("2026-01-25", { sameAs: bobs.id }),
+        row("2026-01-25", { sameAs: "no-such-id" }),
+        row("2026-01-25", { sameAs: planned.id, categoryId: "no-such-category" }),
+      ]),
+    ).toEqual({
+      "transactions.0.sameAs": "That transaction is paid already",
+      "transactions.1.sameAs": "No such transaction",
+      "transactions.2.sameAs": "No such transaction",
+      "transactions.3.categoryId": "No such category",
+    });
+    expect(
+      await refusal(ann, [
+        row("2026-01-25", { sameAs: planned.id, countsToward: rent!.id }),
+        row("2026-01-25", { sameAs: rent!.id, billIncomeId: rent!.billIncomeId }),
+        row("2026-01-25", { sameAs: planned.id }),
+      ]),
+    ).toMatchObject({
+      "transactions.0.countsToward": expect.any(String),
+      "transactions.1.billIncomeId": expect.any(String),
+      "transactions.2.sameAs": "Row 0 of this request is that transaction already",
+    });
+    expect(await snapshot("ann")).toEqual(before);
+    expect((await snapshot("bob")).transactions[0]).toMatchObject({ status: "upcoming" });
   });
 });
 

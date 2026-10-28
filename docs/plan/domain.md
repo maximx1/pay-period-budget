@@ -401,6 +401,13 @@ effect on starting amounts as creating them one at a time.
   the existing one is an upcoming entry a bill or income generated, the caller's answer is
   `countsToward` on the row: the real payment replaces the expected entry and keeps its
   import key. A row with `countsToward` is not reported.
+- **`sameAs`** on a row names an upcoming transaction already held that the row is, for a
+  duplicate that was typed in rather than generated. Nothing new is added: that one is
+  marked paid and takes the row's date, amount and import key (the key only if it had
+  none), and the row's category when the row names one; its name, note and bill or
+  income stay. It must be the caller's own and still upcoming, once per request, and the
+  row can't also carry `countsToward` or `billIncomeId`. Reported as `markedPaid`, not in
+  `created`, and not itself reported as a possible duplicate.
 - **Bill-or-income suggestions** are reported the same way, for rows that name neither a
   `billIncomeId` nor a `countsToward`: at most one item per row, with the reason.
   `occurrence`: the row is a possible duplicate of an upcoming entry an item generated

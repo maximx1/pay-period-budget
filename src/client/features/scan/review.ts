@@ -27,10 +27,17 @@ export type Draft = {
   kind: TransactionKind;
   /** "" for none. */
   billIncomeId: string;
+  /**
+   * The category chosen for it: an id, or "" for none. null until one is chosen, which
+   * leaves it to the recurring item's category, as the server does for a row tied to one.
+   */
+  categoryId: string | null;
   /** The upcoming entry the dry run says this pays; used only while billIncomeId is still the suggested one. */
   countsToward: string | null;
   suggestion: BillOrIncomeSuggestion | null;
   duplicate: PossibleDuplicate | null;
+  /** Import it as the duplicate's existing transaction, marking that one paid, rather than as a new one. See `canBeExisting`. */
+  sameAs: boolean;
   /** Left out by the server for its import key: already imported (`held`), or imported and since deleted. */
   skipped: "held" | "deleted" | null;
   flags: ScanFlag[];
@@ -48,9 +55,11 @@ export function draftsFromRows(rows: readonly ScannedRow[]): Draft[] {
     amount: centsToInput(Math.abs(row.amountCents)),
     kind: row.amountCents < 0 ? "expense" : "income",
     billIncomeId: "",
+    categoryId: null,
     countsToward: null,
     suggestion: null,
     duplicate: null,
+    sameAs: false,
     skipped: null,
     flags: row.flags,
     balanceCents: row.balanceCents,
@@ -67,9 +76,34 @@ export function problemWith(draft: Draft): string | null {
   return null;
 }
 
+/**
+ * Whether the draft's possible duplicate is something the person entered and hasn't paid,
+ * which the found row can be instead of a second copy. An entry a recurring item added
+ * is paid toward instead (`countsToward`), as the dry run suggests.
+ */
+export const canBeExisting = (draft: Draft) =>
+  draft.duplicate !== null && draft.duplicate.reason !== "generated" && draft.duplicate.existing.status === "upcoming";
+
+/** The existing transaction a draft will be imported as, or null for a new one. */
+export const existingFor = (draft: Draft) => (draft.sameAs && canBeExisting(draft) ? draft.duplicate!.existing : null);
+
 /** A draft as a row of an import request, or null if it can't be one yet. */
 function toImportRow(draft: Draft): ImportRow | null {
   if (problemWith(draft)) return null;
+  const existing = existingFor(draft);
+  if (existing) {
+    // That one keeps its own name and recurring item; it takes the bank's date and amount.
+    return {
+      name: draft.name.trim(),
+      amountCents: parseMoneyInput(draft.amount)!,
+      kind: draft.kind,
+      occursAt: `${draft.date}T00:00`,
+      paid: true,
+      sameAs: existing.id,
+      ...(draft.categoryId !== null && { categoryId: draft.categoryId || null }),
+      ...(draft.importKey && { importKey: draft.importKey }),
+    };
+  }
   const tiedAsSuggested = draft.suggestion !== null && draft.billIncomeId === draft.suggestion.billIncomeId;
   return {
     name: draft.name.trim(),
@@ -79,6 +113,8 @@ function toImportRow(draft: Draft): ImportRow | null {
     // A bank's list shows what has gone through.
     paid: true,
     ...(draft.billIncomeId && { billIncomeId: draft.billIncomeId }),
+    // Left out, the server files it under its recurring item's category, if any.
+    ...(draft.categoryId !== null && { categoryId: draft.categoryId || null }),
     ...(tiedAsSuggested && draft.countsToward && { countsToward: draft.countsToward }),
     ...(draft.importKey && { importKey: draft.importKey }),
   };
@@ -101,9 +137,10 @@ export function importRows(drafts: readonly Draft[], only: (draft: Draft) => boo
 }
 
 /**
- * The drafts with what the dry run found: a possible duplicate unticks a row; a row the
- * server would skip as imported before is unticked; the bill or income it probably
- * belongs to is filled in, with the entry it pays when it pays one.
+ * The drafts with what the dry run found: a possible duplicate unticks a row, unless it is
+ * an unpaid transaction the row can be instead, which it then is; a row the server would
+ * skip as imported before is unticked; the bill or income it probably belongs to is filled
+ * in, with the entry it pays when it pays one.
  */
 export function withDryRun(drafts: readonly Draft[], keys: readonly string[], result: TransactionImportResponse): Draft[] {
   const at = (index: number) => keys[index];
@@ -114,17 +151,27 @@ export function withDryRun(drafts: readonly Draft[], keys: readonly string[], re
     const duplicate = duplicates.get(draft.key) ?? null;
     const suggestion = suggestions.get(draft.key) ?? null;
     const skip = skipped.get(draft.key) ?? null;
+    const sameAs = canBeExisting({ ...draft, duplicate });
     return {
       ...draft,
       duplicate,
+      sameAs,
       suggestion,
       skipped: skip,
-      include: draft.include && !duplicate && !skip,
+      include: draft.include && (!duplicate || sameAs) && !skip,
       billIncomeId: suggestion ? suggestion.billIncomeId : draft.billIncomeId,
       countsToward: suggestion?.countsToward ?? null,
     };
   });
 }
+
+/** The category a draft will be filed under: its own choice, else the existing transaction's or the recurring item's. "" for none. */
+export const categoryOf = (draft: Draft, itemCategoryId: (billIncomeId: string) => string | null | undefined) => {
+  if (draft.categoryId !== null) return draft.categoryId;
+  const existing = existingFor(draft);
+  if (existing) return existing.categoryId ?? "";
+  return draft.billIncomeId ? (itemCategoryId(draft.billIncomeId) ?? "") : "";
+};
 
 /** Whether a draft should start open for editing rather than as a one-line summary. */
 export const wantsALook = (draft: Draft) => draft.flags.length > 0 || problemWith(draft) !== null;

@@ -46,7 +46,10 @@ export function Dialog({ open, onClose, title, size = "md", children }: DialogPr
           <h2 id={titleId} className="shrink-0 px-5 pt-5 pr-14 text-lg font-semibold">
             {title}
           </h2>
-          <div className="flex-1 overflow-y-auto px-5 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">{children}</div>
+          {/* Relative, so `sr-only` inputs inside (a SegmentedControl's) are placed and clipped
+              here. Placed against the <dialog> instead, they made it taller than itself, and
+              focusing one scrolled the whole dialog: title gone, a blank band under the body. */}
+          <div className="relative flex-1 overflow-y-auto px-5 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">{children}</div>
           {/* Last in the DOM so a field, not this, is the first focusable element. */}
           <IconButton label="Close" onClick={onClose} className="absolute top-2 right-2">
             <X className="size-5" aria-hidden />
